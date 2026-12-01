@@ -359,3 +359,40 @@ def test_backfill_without_chunks_list_is_a_noop():
         )
     )
     assert lg.text_chunks.upserts == []
+
+
+def test_ingest_mongo_document_ids_dry_run(monkeypatch):
+    """Explicit document_ids are looked up one by one (missing ids dropped)."""
+    import raganything.caption_binding as caption_binding
+    import raganything.ingest as ingest
+    import raganything.mongo_registry as mongo_registry
+
+    docs = {
+        "a" * 24: {"_id": "a" * 24, "content": "Tin tuyển sinh", "original_file_name": ""},
+        "b" * 24: {"_id": "b" * 24, "content": "Học bổng", "original_file_name": ""},
+    }
+
+    class _Repo:
+        def find_by_id(self, doc_id):
+            return docs.get(doc_id)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mongo_registry, "MongoDocumentRepo", _Repo)
+    monkeypatch.setattr(ingest, "CaptionReuseStore", lambda: None)
+    monkeypatch.setattr(ingest, "ParseArtifactStore", lambda: None)
+    monkeypatch.setattr(caption_binding, "build_caption_func", lambda: None)
+
+    events = []
+    summary = asyncio.run(
+        ingest.ingest_mongo(
+            None,
+            document_ids=["a" * 24, "c" * 24, "b" * 24],
+            dry_run=True,
+            on_doc=lambda event, doc_id, info: events.append((event, doc_id)),
+        )
+    )
+
+    assert summary["total"] == 2
+    assert events == [("dry-run", "a" * 24), ("dry-run", "b" * 24)]

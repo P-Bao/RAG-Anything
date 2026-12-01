@@ -461,14 +461,11 @@ async def ingest_mongo(
     repo = MongoDocumentRepo()
     try:
         if document_ids:
-            docs = [
-                doc
-                for doc in (
-                    await asyncio.to_thread(repo.find_by_id, doc_id)
-                    for doc_id in document_ids
-                )
-                if doc
-            ]
+            docs = []
+            for doc_id in document_ids:
+                doc = await asyncio.to_thread(repo.find_by_id, doc_id)
+                if doc:
+                    docs.append(doc)
         else:
             docs = await asyncio.to_thread(repo.list_active)
             if limit:
