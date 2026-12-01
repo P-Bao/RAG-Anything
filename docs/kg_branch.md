@@ -91,7 +91,7 @@ make docker-down                # dừng
 | `GET /` | `{service, version}` |
 | `GET /healthz` | liveness `{status:"ok"}` |
 | `GET /readyz` | readiness: LightRAG đã init + counts KG (503 khi chưa xong) |
-| `POST /v2/rag/` | retrieval: `{query \| messages, top_k, include_references, generate}` → `{query, documents[], references[], meta{latency_ms, requested_top_k, returned, candidates, fusion}}`; `generate=true` thêm `answer` (LLM) |
+| `POST /v2/rag/` | retrieval: `{query \| messages, history?, rewrite?, top_k, include_references, generate}` → `{query, documents[], references[], meta{latency_ms, requested_top_k, returned, candidates, fusion, rewritten_query, rewrite_used, rewrite_ms, rewrite_reason, queries}}`; `generate=true` thêm `answer` (LLM). `history` = `[{role, content}]` (lượt trước, để giải nghĩa câu nối tiếp); `rewrite` = `true`/`false`/`null` (`null` = theo env `QUERY_REWRITE`) |
 | `POST /v2/rag/index` | 202 `{job_id, status, backend}` — `{source:"minio"\|"mongo", document_ids?, limit?, dry_run?}` **tiếp nhận docs từ MinIO hoặc Mongo**; có `REDIS_URL` → enqueue cho worker kg-rag |
 | `GET /v2/rag/index` | 20 job gần nhất (`?limit=`) |
 | `GET /v2/rag/index/{job_id}` | trạng thái job + tiến độ từng doc |
@@ -117,9 +117,15 @@ make docker-down                # dừng
 | `RERANK_BASE_URL` | `http://localhost:8010` | BGE rerank service; **rỗng** = tắt rerank |
 | `RERANK_TOP_K` | `5` | số chunk cuối cho query (`QueryParam.chunk_top_k`) — binding gửi **hết** documents cho BGE, không chọn khi gọi API |
 | `RERANK_TIMEOUT` | `60` | giây |
+| `QUERY_REWRITE` | tắt (code); `.env` đặt `1` | Qwen viết lại query (nối tiếp theo `history`, khôi phục dấu, mở rộng viết tắt CVHT/HK/TC/CTĐT/KTX/TKB/ĐKMH/QLĐT/ThS/SV/GV/BM/ATTT/CNPM/ĐK) trước retrieval. LLM viết lại thành câu hỏi độc lập (khôi phục dấu, mở rộng viết tắt theo bảng thuật ngữ trong prompt, giải nghĩa câu nối tiếp theo `history`); vector search cả query gốc lẫn câu viết lại (gộp ≤100 candidates), rerank dùng câu viết lại. Lỗi/timeout/rỗng/quá dài/mất số-mã-email-SĐT → dùng query gốc. Request field `rewrite` ưu tiên hơn env. **kg-api dùng chung với document_fe nên cũng bị áp dụng** |
+| `REWRITE_LLM_BASE_URL` / `REWRITE_LLM_MODEL` / `REWRITE_LLM_API_KEY` | trống | LLM riêng cho rewrite (OpenAI-compatible); trống = dùng `QWEN_LLM_*`. Production đặt Gemini: `https://generativelanguage.googleapis.com/v1beta/openai/`, `gemini-3.5-flash-lite` |
+| `QUERY_REWRITE_TIMEOUT_S` | `4` | giây, quá hạn → dùng query gốc (`rewrite_reason=timeout`) |
+| `RERANK_FUSION` / `RERANK_RRF_K` | `rerank` / `60` | `rrf` = xếp theo reciprocal rank fusion thay vì điểm rerank; đo trên dev set làm giảm top-3 khi kèm rewrite → giữ tắt |
 | `MIN_RERANK_SCORE` | `0` | LightRAG lọc ngầm điểm rerank (default 0.5) — `0` = giữ tất cả kết quả rerank, chỉ cắt theo `RERANK_TOP_K` |
 | `MINIO_ENDPOINT` | `localhost:9000` | MinIO của ami-multimodal-retrieval; parse stage **ghi** artifact mới (ảnh + content_list + descriptions) |
+| `MINIO_PUBLIC_ENDPOINT` | (trống) | Tuỳ chọn: host:port chỉ dùng để ký presigned `artifact_url` (truy cập từ host/browser, vd `10.170.100.221:9000`); trống → dùng `MINIO_ENDPOINT` |
 | `MINIO_BUCKET` | `ami-data-documents` | |
+| `IMAGE_ABS_TH` (và `IMAGE_*`) | `0.2` | ngưỡng chọn ảnh của frontend_test; xem `frontend_test/README.md` mục "Vì sao `IMAGE_ABS_TH=0.2`" |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | `minioadmin` / rỗng | |
 | `ASSET_PREFIX` | `rag-assets` | prefix artifact bên kia |
 | `KG_WORKING_DIR` | `./rag_storage` | storage file-based của KG |
