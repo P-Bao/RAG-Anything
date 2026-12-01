@@ -1,0 +1,33 @@
+# Override for a second, independent KG instance next to the live one.
+#   docker compose -p kg2 -f docker-compose.kg.yml -f docker-compose.kg2.yml --env-file .env.kg2 up -d --build
+# Separate container names, port 8019, volume rag-storage-kg2 and Redis
+# stream/group + Mongo state collection (from .env.kg2) so the live
+# kg-api/kg-rag are untouched.
+services:
+  kg-api:
+    container_name: kg-api-v2
+    env_file: !override [.env, .env.kg2]
+    environment:
+      API_PORT: "8019"
+    command:
+      ["python", "-m", "uvicorn", "raganything.api:app", "--host", "0.0.0.0", "--port", "8019"]
+    ports: !override
+      - "8019:8019"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8019/healthz', timeout=5).status == 200 else 1)"
+    volumes: !override
+      - kg-storage:/app/rag_storage
+      - mineru-models:/models/huggingface
+      - ./logs_kg2:/app/logs
+
+  kg-rag:
+    container_name: kg-rag-v2
+    env_file: !override [.env, .env.kg2]
+    volumes: !override
+      - kg-storage:/app/rag_storage
+      - mineru-models:/models/huggingface
+      - ./logs_kg2:/app/logs

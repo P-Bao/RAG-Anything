@@ -69,7 +69,9 @@ gui/
 tiktoken_cache/
 
 # unit-test files
-test_*
+/test_*
+!tests/**
+frontend_test/
 
 # Cline files
 memory-bank/
