@@ -27,6 +27,7 @@ from lightrag.kg.shared_storage import get_namespace_data, get_pipeline_status_l
 from lightrag.operate import extract_entities, merge_nodes_and_edges
 
 # Import prompt templates
+from raganything.caption_utils import clean_image_caption
 from raganything.prompt import PROMPTS
 from raganything.utils import (
     format_table_body,
@@ -968,35 +969,16 @@ class ImageModalProcessor(BaseModalProcessor):
             if not image_path_obj.exists():
                 raise FileNotFoundError(f"Image file not found: {image_path}")
 
-            # Extract context for current item
-            context = ""
-            if item_info:
-                context = self._get_context_for_item(item_info)
-
-            # Build detailed visual analysis prompt with context
-            if context:
-                vision_prompt = PROMPTS.get(
-                    "vision_prompt_with_context", PROMPTS["vision_prompt"]
-                ).format(
-                    context=context,
-                    section_path=section_path if section_path else "None",
-                    entity_name=entity_name
-                    if entity_name
-                    else "unique descriptive name for this image",
-                    image_path=image_path,
-                    captions=captions if captions else "None",
-                    footnotes=footnotes if footnotes else "None",
-                )
-            else:
-                vision_prompt = PROMPTS["vision_prompt"].format(
-                    section_path=section_path if section_path else "None",
-                    entity_name=entity_name
-                    if entity_name
-                    else "unique descriptive name for this image",
-                    image_path=image_path,
-                    captions=captions if captions else "None",
-                    footnotes=footnotes if footnotes else "None",
-                )
+            # Image descriptions must stay pure (no surrounding before/after context)
+            vision_prompt = PROMPTS["vision_prompt"].format(
+                section_path="None",
+                entity_name=entity_name
+                if entity_name
+                else "unique descriptive name for this image",
+                image_path=image_path,
+                captions=captions if captions else "None",
+                footnotes=footnotes if footnotes else "None",
+            )
 
             # Encode image to base64
             image_base64 = self._encode_image_to_base64(image_path)
@@ -1012,6 +994,7 @@ class ImageModalProcessor(BaseModalProcessor):
 
             # Parse response (reuse existing logic)
             enhanced_caption, entity_info = self._parse_response(response, entity_name)
+            enhanced_caption = clean_image_caption(enhanced_caption) or enhanced_caption
 
             return enhanced_caption, entity_info
 
@@ -1054,24 +1037,15 @@ class ImageModalProcessor(BaseModalProcessor):
             else:
                 content_data = modal_content
 
-            image_path = content_data.get("img_path", "")
-            captions = content_data.get(
-                "image_caption", content_data.get("img_caption", [])
+            captions_text = (
+                ", ".join(str(c) for c in captions)
+                if isinstance(captions, (list, tuple))
+                else str(captions or "")
             )
-            footnotes = content_data.get(
-                "image_footnote", content_data.get("img_footnote", [])
-            )
-            section_path = content_data.get("_section_path", "")
-            neighbor_text = content_data.get("_neighbor_text", "")
-
-            modal_chunk = PROMPTS["image_chunk"].format(
-                section_path=section_path if section_path else "None",
-                neighbor_text=neighbor_text if neighbor_text else "None",
-                image_path=image_path,
-                captions=", ".join(captions) if captions else "None",
-                footnotes=", ".join(footnotes) if footnotes else "None",
-                enhanced_caption=enhanced_caption,
-            )
+            pure_caption = clean_image_caption(enhanced_caption)
+            if not pure_caption:
+                pure_caption = clean_image_caption(captions_text)
+            modal_chunk = pure_caption or enhanced_caption
 
             return await self._create_entity_and_chunk(
                 modal_chunk,

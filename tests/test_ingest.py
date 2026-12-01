@@ -271,16 +271,23 @@ def test_stored_content_without_doc_status_row_is_skipped():
     ]
 
 
-def test_index_writes_asset_marker_into_chunk_text():
-    """The ``Ảnh: {asset_key}`` marker must survive into the inserted text."""
+def test_index_separates_image_captions_and_keeps_table_markers():
+    """Images are stored as standalone caption-only chunks; tables keep markers."""
     rag = _Rag()
     content_list = [
-        {"type": "text", "text": "hola"},
+        {"type": "text", "text": "surrounding paragraph before image"},
         {
             "type": "image",
             "asset_key": "rag-assets/d1/abc123.png",
             "page_idx": 3,
             "image_caption": "cap",
+        },
+        {
+            "type": "table",
+            "asset_key": "rag-assets/d1/tbl1.png",
+            "page_idx": 4,
+            "table_caption": "Bang diem",
+            "table_body": "A | 9",
         },
     ]
     asyncio.run(
@@ -288,7 +295,18 @@ def test_index_writes_asset_marker_into_chunk_text():
     )
 
     text = rag.lightrag.inserted[0]
-    assert "[Hình ảnh]\nẢnh: rag-assets/d1/abc123.png\nphoto of gate" in text
+    assert "surrounding paragraph before image" in text
+    assert "[Hình ảnh]" not in text
+    assert "photo of gate" not in text
+    assert "[Bảng]\nẢnh: rag-assets/d1/tbl1.png" in text
+
+    assert len(rag.lightrag.text_chunks.records) == 1
+    img_record = next(iter(rag.lightrag.text_chunks.records.values()))
+    assert img_record["modality"] == "image"
+    assert img_record["asset_key"] == "rag-assets/d1/abc123.png"
+    assert img_record["content"] == "photo of gate"
+    assert img_record["caption"] == "photo of gate"
+    assert "surrounding paragraph" not in img_record["content"]
 
 
 def test_backfill_merges_asset_metadata_into_chunk_records():

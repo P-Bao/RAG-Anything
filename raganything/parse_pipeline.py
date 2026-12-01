@@ -31,6 +31,7 @@ from raganything.caption_reuse import (
     _env,
     join_caption,
 )
+from raganything.caption_utils import clean_image_caption
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,8 @@ ASSET_TYPES = ("image", "table", "equation")
 _MULTIMODAL_TYPES = ("image", "table", "equation", "audio", "video", "generic")
 
 _IMAGE_PROMPT = (
-    "Hãy mô tả ngắn gọn nội dung ảnh trong ngữ cảnh của tài liệu. "
+    "Hãy mô tả ngắn gọn, chính xác nội dung trực quan chỉ có trong ảnh này "
+    "(không suy diễn hoặc chép ngữ cảnh văn bản xung quanh). "
     "Nếu ảnh có chứa chữ (nhãn, tiêu đề, số liệu...), hãy chép lại nguyên văn."
 )
 
@@ -207,7 +209,7 @@ async def _caption_llm(sem: asyncio.Semaphore, caption_func, prompt: str, **kw) 
 async def _describe_image(
     store: ParseArtifactStore, sem: asyncio.Semaphore, caption_func, item: dict
 ) -> str:
-    raw = _raw_image_desc(item)
+    raw = clean_image_caption(_raw_image_desc(item))
     if caption_func is None:
         return raw
     key = item.get("asset_key")
@@ -221,7 +223,9 @@ async def _describe_image(
     if not data:
         return raw
     b64 = base64.b64encode(data).decode("ascii")
-    desc = await _caption_llm(sem, caption_func, _IMAGE_PROMPT, image_data=b64)
+    desc = clean_image_caption(
+        await _caption_llm(sem, caption_func, _IMAGE_PROMPT, image_data=b64)
+    )
     if not desc:
         logger.warning("caption ảnh %s rỗng/thất bại -> mô tả thô", key)
         return raw

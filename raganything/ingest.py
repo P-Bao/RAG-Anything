@@ -27,6 +27,7 @@ from raganything.caption_reuse import (
     extract_descriptions,
     join_caption,
 )
+from raganything.caption_utils import clean_image_caption
 from raganything.parse_pipeline import ParseArtifactStore, parse_and_store
 
 logger = logging.getLogger(__name__)
@@ -89,14 +90,24 @@ def format_item(item: dict, description: str) -> str:
 
 
 def assemble_document_text(
-    content_list: list[dict], descriptions: dict[int, str]
+    content_list: list[dict],
+    descriptions: dict[int, str],
+    *,
+    include_images: bool = True,
 ) -> tuple[str, dict[str, int]]:
-    """One text per document, item order preserved; returns (text, counts)."""
+    """One text per document, item order preserved; returns (text, counts).
+
+    When ``include_images=False``, image items are still counted in ``counts``
+    but omitted from the concatenated document text so they can be indexed as
+    standalone caption-only chunks without mixing before/after text context.
+    """
     parts: list[str] = []
     counts: dict[str, int] = {}
     for index, item in enumerate(content_list):
         type_ = str(item.get("type") or "text").lower()
         counts[type_] = counts.get(type_, 0) + 1
+        if type_ == "image" and not include_images:
+            continue
         text = format_item(item, descriptions.get(index, ""))
         if text:
             parts.append(text)
@@ -104,17 +115,17 @@ def assemble_document_text(
 
 
 def item_metadatas(content_list: list[dict], descriptions: dict[int, str]) -> list[dict]:
-    """Chunk-record metadata per asset item (image/table), document order.
+    """Chunk-record metadata per table asset item, document order.
 
     ``marker`` matches the ``Ảnh: {asset_key}`` line ``format_item`` writes, so
-    backfill_chunk_metadata can locate the chunk holding each asset. Items
-    without an ``asset_key`` (text-only tables) carry nothing to point at and
-    are skipped.
+    backfill_chunk_metadata can locate the chunk holding each table asset.
+    Images are stored as standalone caption-only chunks and are not backfilled
+    onto sliding-window text chunks.
     """
     metas: list[dict] = []
     for index, item in enumerate(content_list):
         type_ = str(item.get("type") or "text").lower()
-        if type_ not in ("image", "table"):
+        if type_ != "table":
             continue
         asset_key = str(item.get("asset_key") or "").strip()
         if not asset_key:
@@ -129,13 +140,129 @@ def item_metadatas(content_list: list[dict], descriptions: dict[int, str]) -> li
             meta["page"] = page
         caption = (
             descriptions.get(index, "").strip()
-            or join_caption(item.get("image_caption") or item.get("img_caption")).strip()
             or join_caption(item.get("table_caption")).strip()
         )
         if caption:
             meta["caption"] = caption
         metas.append(meta)
     return metas
+
+
+def extract_image_items(
+    content_list: list[dict], descriptions: dict[int, str]
+) -> list[dict]:
+    """Extract standalone caption-only image items from ``content_list``.
+
+    Each returned item carries ``index``, ``asset_key``, ``caption`` (cleaned
+    of any surrounding context or wrapper), and optional ``page``.
+    """
+    items: list[dict] = []
+    for index, item in enumerate(content_list):
+        type_ = str(item.get("type") or "text").lower()
+        if type_ != "image":
+            continue
+        asset_key = str(item.get("asset_key") or "").strip()
+        if not asset_key:
+            continue
+        raw_caption = descriptions.get(index, "").strip()
+        if not raw_caption:
+            captions = join_caption(
+                item.get("image_caption") or item.get("img_caption")
+            ).strip()
+            footnotes = join_caption(
+                item.get("image_footnote") or item.get("img_footnote")
+            ).strip()
+            raw_caption = "\n".join(p for p in (captions, footnotes) if p).strip()
+        caption = clean_image_caption(raw_caption)
+        if not caption:
+            continue
+        entry: dict[str, Any] = {
+            "index": index,
+            "asset_key": asset_key,
+            "caption": caption,
+        }
+        page = item.get("page_idx")
+        if isinstance(page, int):
+            entry["page"] = page
+        items.append(entry)
+    return items
+
+
+async def upsert_image_caption_chunks(
+    lg: Any,
+    doc_id: str,
+    source_path: str,
+    image_items: list[dict],
+    full_doc_id: str | None = None,
+) -> int:
+    """Upsert standalone caption-only chunks for images into text_chunks & chunks_vdb."""
+    if not image_items or not hasattr(getattr(lg, "text_chunks", None), "upsert"):
+        return 0
+    from lightrag.utils import compute_mdhash_id
+
+    resolved_doc_id = full_doc_id or doc_id
+    kv_updates: dict[str, dict[str, Any]] = {}
+    vdb_updates: dict[str, dict[str, Any]] = {}
+    for it in image_items:
+        caption = clean_image_caption(it.get("caption"))
+        if not caption:
+            continue
+        index = int(it.get("index", 0))
+        asset_key = str(it.get("asset_key") or "").strip()
+        if not asset_key:
+            continue
+        chunk_id = compute_mdhash_id(
+            f"img-caption|{doc_id}|{index}|{asset_key}", prefix="chunk-"
+        )
+        tokens = max(1, len(caption) // 4)
+        order_idx = 10000 + index
+        kv_record: dict[str, Any] = {
+            "tokens": tokens,
+            "content": caption,
+            "chunk_order_index": order_idx,
+            "full_doc_id": resolved_doc_id,
+            "file_path": source_path,
+            "modality": "image",
+            "asset_key": asset_key,
+            "caption": caption,
+        }
+        if isinstance(it.get("page"), int):
+            kv_record["page"] = it["page"]
+        kv_updates[chunk_id] = kv_record
+        vdb_updates[chunk_id] = {
+            "content": caption,
+            "full_doc_id": resolved_doc_id,
+            "tokens": tokens,
+            "chunk_order_index": order_idx,
+            "file_path": source_path,
+        }
+
+    if not kv_updates:
+        return 0
+
+    await lg.text_chunks.upsert(kv_updates)
+    if hasattr(lg.text_chunks, "index_done_callback"):
+        await lg.text_chunks.index_done_callback()
+
+    chunks_vdb = getattr(lg, "chunks_vdb", None)
+    if chunks_vdb is not None and hasattr(chunks_vdb, "upsert"):
+        await chunks_vdb.upsert(vdb_updates)
+        if hasattr(chunks_vdb, "index_done_callback"):
+            await chunks_vdb.index_done_callback()
+
+    return len(kv_updates)
+
+
+async def _resolve_full_doc_id(lg: Any, track_id: Any, fallback: str) -> str:
+    """Resolve the stored ``doc-*`` id for ``track_id`` when available."""
+    try:
+        rows = await lg.doc_status.get_docs_by_track_id(str(track_id))
+        for k in rows or {}:
+            if str(k).startswith("doc-"):
+                return str(k)
+    except Exception:
+        pass
+    return fallback
 
 
 async def backfill_chunk_metadata(
@@ -175,6 +302,8 @@ async def backfill_chunk_metadata(
                     }
         if updates:
             await lg.text_chunks.upsert(updates)
+            if hasattr(lg.text_chunks, "index_done_callback"):
+                await lg.text_chunks.index_done_callback()
     except Exception as exc:
         logger.warning("backfill metadata %s lỗi (bỏ qua): %s", doc_id, exc)
 
@@ -182,18 +311,29 @@ async def backfill_chunk_metadata(
 def artifact_text(
     store: CaptionReuseStore, doc_id: str
 ) -> tuple[str, dict, int, list[dict]] | None:
-    """(text, item counts, reused captions, asset metas); None when absent."""
+    """(text, item counts, reused captions, table metas); None when absent."""
     content_list = store.load_content_list(doc_id)
     if content_list is None:
         return None
     descriptions = store.get_descriptions(doc_id)
-    text, counts = assemble_document_text(content_list, descriptions)
+    text, counts = assemble_document_text(
+        content_list, descriptions, include_images=False
+    )
     return (
         text,
         counts,
         len(descriptions),
         item_metadatas(content_list, descriptions),
     )
+
+
+def artifact_image_items(store: CaptionReuseStore, doc_id: str) -> list[dict]:
+    """Standalone caption-only image items for ``doc_id`` (empty if absent)."""
+    content_list = store.load_content_list(doc_id)
+    if content_list is None:
+        return []
+    descriptions = store.get_descriptions(doc_id)
+    return extract_image_items(content_list, descriptions)
 
 
 async def list_candidate_docs(store: CaptionReuseStore, limit: int = 0) -> list[str]:
@@ -365,7 +505,8 @@ async def index_artifacts(
             _notify(on_doc, "skip", doc_id, reason="no content_list artifact")
             continue
         text, counts, reused, metas = cached
-        if not text.strip():
+        image_items = artifact_image_items(store, doc_id)
+        if not text.strip() and not image_items:
             summary["skipped"] += 1
             summary["errors"].append(
                 {"document_id": doc_id, "error": "empty text after assembly", "skipped": True}
@@ -382,25 +523,42 @@ async def index_artifacts(
         # an empty progress list looks like a hung job.
         _notify(on_doc, "indexing", doc_id, chars=len(text), items=counts)
         source_path = (file_paths or {}).get(doc_id) or doc_id
-        track_id = await rag.lightrag.ainsert(text, file_paths=source_path)
-        outcome, reason = await _insert_outcome(rag.lightrag, track_id, text)
-        if outcome == "processed":
-            await backfill_chunk_metadata(rag.lightrag, track_id, doc_id, metas)
+        if text.strip():
+            track_id = await rag.lightrag.ainsert(text, file_paths=source_path)
+            outcome, reason = await _insert_outcome(rag.lightrag, track_id, text)
+            if outcome == "processed":
+                await backfill_chunk_metadata(rag.lightrag, track_id, doc_id, metas)
+                full_doc_id = await _resolve_full_doc_id(
+                    rag.lightrag, track_id, doc_id
+                )
+                await upsert_image_caption_chunks(
+                    rag.lightrag,
+                    doc_id,
+                    source_path,
+                    image_items,
+                    full_doc_id=full_doc_id,
+                )
+                summary["indexed"] += 1
+                _notify(on_doc, "indexed", doc_id, captions=reused, items=counts)
+                continue
+            if outcome == "skipped":
+                # LightRAG skipped the insert (duplicate of stored content):
+                # not an error, but the reason still belongs in the summary.
+                summary["skipped"] += 1
+                summary["errors"].append(
+                    {"document_id": doc_id, "error": reason, "skipped": True}
+                )
+                _notify(on_doc, "skip", doc_id, reason=reason)
+                continue
+            summary["failed"] += 1
+            summary["errors"].append({"document_id": doc_id, "error": reason})
+            _notify(on_doc, "failed", doc_id, error=reason)
+        else:
+            await upsert_image_caption_chunks(
+                rag.lightrag, doc_id, source_path, image_items, full_doc_id=doc_id
+            )
             summary["indexed"] += 1
             _notify(on_doc, "indexed", doc_id, captions=reused, items=counts)
-            continue
-        if outcome == "skipped":
-            # LightRAG skipped the insert (duplicate of stored content):
-            # not an error, but the reason still belongs in the summary.
-            summary["skipped"] += 1
-            summary["errors"].append(
-                {"document_id": doc_id, "error": reason, "skipped": True}
-            )
-            _notify(on_doc, "skip", doc_id, reason=reason)
-            continue
-        summary["failed"] += 1
-        summary["errors"].append({"document_id": doc_id, "error": reason})
-        _notify(on_doc, "failed", doc_id, error=reason)
     summary["duration_s"] = round(time.monotonic() - started, 3)
     summary["totals"] = await kg_totals(rag)
     return summary
@@ -601,31 +759,44 @@ async def _ingest_mongo_doc(
         if state is not None:
             state.mark_stage(doc_id, "describe")
         descriptions_map = extract_descriptions(descriptions)
-        text, counts = assemble_document_text(content_list, descriptions_map)
+        text, counts = assemble_document_text(
+            content_list, descriptions_map, include_images=False
+        )
         metas = item_metadatas(content_list, descriptions_map)
+        image_items = extract_image_items(content_list, descriptions_map)
         reused = sum(
             1 for d in descriptions if str(d.get("description") or "").strip()
         )
     else:
         text, counts, reused, metas = cached
+        image_items = artifact_image_items(store, doc_id)
 
-    if not text.strip():
+    if not text.strip() and not image_items:
         _notify(on_doc, "skip", doc_id, reason="empty text after assembly")
         return "skipped"
 
     _notify(on_doc, "indexing", doc_id, source=source, chars=len(text), items=counts)
     citation = (file_paths or {}).get(doc_id) or _citation_path(doc, doc_id)
-    track_id = await rag.lightrag.ainsert(text, file_paths=citation)
-    outcome, reason = await _insert_outcome(rag.lightrag, track_id, text)
-    if outcome == "failed":
-        _notify(on_doc, "failed", doc_id, error=reason)
-        if state is not None:
-            state.mark_failed(doc_id, reason)
-        return "failed"
-    if outcome == "skipped":
-        _notify(on_doc, "skip", doc_id, reason=reason)
-        return "skipped"
-    await backfill_chunk_metadata(rag.lightrag, track_id, doc_id, metas)
+    if text.strip():
+        track_id = await rag.lightrag.ainsert(text, file_paths=citation)
+        outcome, reason = await _insert_outcome(rag.lightrag, track_id, text)
+        if outcome == "failed":
+            _notify(on_doc, "failed", doc_id, error=reason)
+            if state is not None:
+                state.mark_failed(doc_id, reason)
+            return "failed"
+        if outcome == "skipped":
+            _notify(on_doc, "skip", doc_id, reason=reason)
+            return "skipped"
+        await backfill_chunk_metadata(rag.lightrag, track_id, doc_id, metas)
+        full_doc_id = await _resolve_full_doc_id(rag.lightrag, track_id, doc_id)
+        await upsert_image_caption_chunks(
+            rag.lightrag, doc_id, citation, image_items, full_doc_id=full_doc_id
+        )
+    else:
+        await upsert_image_caption_chunks(
+            rag.lightrag, doc_id, citation, image_items, full_doc_id=doc_id
+        )
     if state is not None:
         state.mark_indexed(
             doc_id,
