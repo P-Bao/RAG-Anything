@@ -71,6 +71,7 @@ tiktoken_cache/
 # unit-test files
 /test_*
 !tests/**
+tests/**/__pycache__/
 frontend_test/
 
 # Cline files
