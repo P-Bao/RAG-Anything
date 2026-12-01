@@ -146,6 +146,10 @@ class ChatMessage(BaseModel):
 class RAGRequest(BaseModel):
     query: str | None = None
     messages: list[ChatMessage] | None = None
+    # Prior turns for the optional query rewrite; ``rewrite`` None -> env QUERY_REWRITE.
+    history: list[ChatMessage] | None = None
+    rewrite: bool | None = None
+    top_k: int | None = Field(default=None, ge=1, le=200)
     include_references: bool = True
 
 
@@ -321,7 +325,17 @@ def create_app(
         if app.state.rag is None:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "KG not ready")
         try:
-            documents, meta = await retrieve_chunks(app.state.rag, query)
+            retrieve_kwargs: dict[str, Any] = {
+                "history": [m.model_dump() for m in req.history or []],
+                "rewrite": req.rewrite,
+            }
+            if req.top_k is not None:
+                retrieve_kwargs["top_k"] = req.top_k
+            documents, meta = await retrieve_chunks(
+                app.state.rag,
+                query,
+                **retrieve_kwargs,
+            )
         except RuntimeError as exc:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
         for document in documents:

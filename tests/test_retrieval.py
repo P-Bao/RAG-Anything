@@ -110,6 +110,11 @@ def test_rerank_output_is_returned_uncut(monkeypatch):
         "returned": 3,
         "reranked": True,
         "fusion": "vector+rerank",
+        "rewritten_query": None,
+        "rewrite_used": False,
+        "rewrite_ms": 0,
+        "rewrite_reason": None,
+        "queries": 1,
     }
     assert isinstance(meta["latency_ms"], int)
     assert lg.chunks_vdb.calls[0]["top_k"] == 20
@@ -319,3 +324,65 @@ def test_query_embedded_with_query_context():
 
     assert embed.calls == [{"texts": ["hello"], "context": "query"}]
     assert lg.chunks_vdb.calls[0]["query_embedding"] == [0.7, 0.8]
+
+
+def test_image_chunk_uses_clean_caption_only_while_table_kept_intact():
+    rerank_inputs = []
+
+    async def rerank(query, documents, top_n=None, **kwargs):
+        rerank_inputs.extend(documents)
+        return [
+            {"index": i, "relevance_score": 0.9 - i * 0.1}
+            for i in range(len(documents))
+        ]
+
+    records = {
+        "c_img": {
+            "content": "Ngữ cảnh trước ảnh.\n\n[Hình ảnh]\nẢnh: rag-assets/d1/a.jpg\nMô tả cũ\n\nNgữ cảnh sau ảnh.",
+            "caption": "Image Content Analysis:\n- Neighbor Text: Văn bản lân cận\nVisual Analysis: Sơ đồ tổ chức Học viện gồm 4 khối.",
+            "modality": "image",
+            "asset_key": "rag-assets/d1/a.jpg",
+            "full_doc_id": "d1",
+            "file_path": "f1",
+        },
+        "c_tbl": {
+            "content": "Văn bản trước bảng\n[Bảng]\nẢnh: rag-assets/d1/t.jpg\nChú thích: Học phí\n10 triệu",
+            "modality": "table",
+            "asset_key": "rag-assets/d1/t.jpg",
+            "full_doc_id": "d1",
+            "file_path": "f1",
+        },
+    }
+    lg = FakeLightRAG(
+        results=[{"id": "c_img", "distance": 0.9}, {"id": "c_tbl", "distance": 0.8}],
+        records=records,
+        embedding_func=RecordingEmbed(),
+        rerank_model_func=rerank,
+    )
+    docs, _meta = asyncio.run(retrieve_chunks(FakeRAG(lg), "sơ đồ"))
+
+    assert rerank_inputs[0] == "Sơ đồ tổ chức Học viện gồm 4 khối."
+    assert "Văn bản lân cận" not in rerank_inputs[0]
+    assert docs[0]["text"] == "Sơ đồ tổ chức Học viện gồm 4 khối."
+    assert docs[0]["caption"] == "Sơ đồ tổ chức Học viện gồm 4 khối."
+    assert docs[1]["modality"] == "table"
+    assert docs[1]["text"] == records["c_tbl"]["content"]
+
+
+def test_retrieve_chunks_respects_top_k_when_given():
+    async def rerank(query, documents, top_n=None, **kwargs):
+        return [
+            {"index": 2, "relevance_score": 0.95},
+            {"index": 1, "relevance_score": 0.85},
+            {"index": 0, "relevance_score": 0.75},
+        ]
+
+    lg = FakeLightRAG(
+        results=_results(),
+        records=_records(),
+        embedding_func=RecordingEmbed(),
+        rerank_model_func=rerank,
+    )
+    docs, meta = asyncio.run(retrieve_chunks(FakeRAG(lg), "hi", top_k=2))
+    assert [d["reference_id"] for d in docs] == ["c3", "c2"]
+    assert meta["returned"] == 2

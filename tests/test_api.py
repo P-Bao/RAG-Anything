@@ -412,3 +412,35 @@ def test_status_endpoint(client):
     assert body["doc_status_counts"] == {"indexed": 2, "failed": 1}
     assert body["queue"] == {"backend": "in-process"}
     assert body["in_process_queue"]["queued"] == 0
+
+
+def test_rag_query_passes_history_and_rewrite(client, monkeypatch):
+    seen = {}
+
+    async def capture(rag_, query, **kwargs):
+        seen.update(kwargs, query=query)
+        return [], {"returned": 0}
+
+    monkeypatch.setattr("raganything.api.retrieve_chunks", capture)
+    resp = client.post(
+        "/v2/rag/",
+        json={
+            "query": "còn học phí?",
+            "history": [
+                {"role": "user", "content": "ngành CNTT"},
+                {"role": "assistant", "content": "ok"},
+            ],
+            "rewrite": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert seen["query"] == "còn học phí?"
+    assert seen["rewrite"] is True
+    assert seen["history"] == [
+        {"role": "user", "content": "ngành CNTT"},
+        {"role": "assistant", "content": "ok"},
+    ]
+
+    seen.clear()
+    client.post("/v2/rag/", json={"query": "q", "top_k": 7})
+    assert seen["rewrite"] is None and seen["history"] == [] and seen["top_k"] == 7
