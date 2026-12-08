@@ -604,14 +604,20 @@ async def ingest_mongo(
     state: Any = None,
     on_doc: Callable[..., None] | None = None,
     file_paths: dict[str, str] | None = None,
+    uploads_only: bool = False,
 ) -> dict[str, Any]:
     """Index the Mongo registry; parse PDFs that have no artifacts yet.
 
     ``state`` (optional DocStatusStore) records per-document status. Dry-run
-    never parses and never writes to MinIO.
+    never parses and never writes to MinIO. ``uploads_only`` skips text/crawl
+    docs (``mongo_text``) and indexes only file uploads (``minio_parse``).
     """
     from raganything.caption_binding import build_caption_func
-    from raganything.mongo_registry import MongoDocumentRepo, select_source
+    from raganything.mongo_registry import (
+        SOURCE_MINIO_PARSE,
+        MongoDocumentRepo,
+        select_source,
+    )
 
     started = time.monotonic()
     summary = _summary("mongo", dry_run, started)
@@ -626,8 +632,12 @@ async def ingest_mongo(
                     docs.append(doc)
         else:
             docs = await asyncio.to_thread(repo.list_active)
-            if limit:
-                docs = docs[:limit]
+        if uploads_only:
+            kept = [d for d in docs if select_source(d) == SOURCE_MINIO_PARSE]
+            summary["excluded_text"] = len(docs) - len(kept)
+            docs = kept
+        if limit and not document_ids:
+            docs = docs[:limit]
     finally:
         repo.close()
 
@@ -697,7 +707,15 @@ async def _ingest_mongo_doc(
             _notify(on_doc, "skip", doc_id, reason="mongo_text without content")
             return "skipped"
         if dry_run:
-            _notify(on_doc, "dry-run", doc_id, chars=len(text), parse=False)
+            _notify(
+                on_doc,
+                "dry-run",
+                doc_id,
+                source=source,
+                document_type=doc.get("document_type"),
+                chars=len(text),
+                parse=False,
+            )
             return "skipped"
         if state is not None:
             state.ensure_pending(
@@ -733,7 +751,27 @@ async def _ingest_mongo_doc(
 
     cached = artifact_text(store, doc_id)
     if cached is None and dry_run:
-        _notify(on_doc, "dry-run", doc_id, parse=True, file_path=file_path)
+        _notify(
+            on_doc,
+            "dry-run",
+            doc_id,
+            source=source,
+            document_type=doc.get("document_type"),
+            parse=True,
+            file_path=file_path,
+        )
+        return "skipped"
+    if cached is not None and dry_run:
+        _notify(
+            on_doc,
+            "dry-run",
+            doc_id,
+            source=source,
+            document_type=doc.get("document_type"),
+            parse=False,
+            cached=True,
+            file_path=file_path,
+        )
         return "skipped"
 
     if state is not None and not dry_run:
@@ -818,6 +856,7 @@ async def ingest(
     on_doc: Callable[..., None] | None = None,
     store: CaptionReuseStore | None = None,
     file_paths: dict[str, str] | None = None,
+    uploads_only: bool = False,
 ) -> dict[str, Any]:
     """Dispatch to the minio or mongo ingest path."""
     source = (source or "mongo").strip().lower()
@@ -840,6 +879,7 @@ async def ingest(
             state=state,
             on_doc=on_doc,
             file_paths=file_paths,
+            uploads_only=uploads_only,
         )
     raise ValueError(f"unknown source: {source!r} (expected 'minio' or 'mongo')")
 

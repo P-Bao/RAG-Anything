@@ -130,6 +130,7 @@ class JobStore:
             "file_paths": _load_json(raw.get("file_paths"), None),
             "limit": _as_int(raw.get("limit")),
             "dry_run": raw.get("dry_run") == "1",
+            "uploads_only": raw.get("uploads_only") == "1",
             "state": raw.get("state"),
             "progress": _load_json(raw.get("progress"), []) or [],
             "summary": _load_json(raw.get("summary"), None),
@@ -149,12 +150,14 @@ class JobStore:
         file_paths: dict[str, str] | None = None,
         limit: int = 0,
         dry_run: bool = False,
+        uploads_only: bool = False,
     ) -> str:
         client = self._client_or_raise()
         job_id = uuid.uuid4().hex[:12]
         doc_json = json.dumps(list(document_ids)) if document_ids else ""
         paths_json = json.dumps(file_paths) if file_paths else ""
         dry = "1" if dry_run else "0"
+        uploads = "1" if uploads_only else "0"
         await client.xadd(
             self.stream,
             {
@@ -164,6 +167,7 @@ class JobStore:
                 "file_paths": paths_json,
                 "limit": str(limit),
                 "dry_run": dry,
+                "uploads_only": uploads,
             },
         )
         await client.hset(
@@ -175,6 +179,7 @@ class JobStore:
                 "file_paths": paths_json,
                 "limit": str(limit),
                 "dry_run": dry,
+                "uploads_only": uploads,
                 "state": "queued",
                 "progress": "[]",
                 "summary": "",

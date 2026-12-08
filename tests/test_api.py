@@ -243,6 +243,7 @@ class _FakeJobs:
         file_paths=None,
         limit=0,
         dry_run=False,
+        uploads_only=False,
     ) -> str:
         self.enqueued.append(
             {
@@ -280,6 +281,7 @@ class _AsyncFakeJobs:
         file_paths=None,
         limit=0,
         dry_run=False,
+        uploads_only=False,
     ) -> str:
         self.enqueued.append(
             {

@@ -58,6 +58,7 @@ async def process_job(rag: Any, jobs: Any, job: dict, *, state: Any = None) -> d
             file_paths=job.get("file_paths"),
             limit=job["limit"],
             dry_run=job["dry_run"],
+            uploads_only=bool(job.get("uploads_only")),
             state=state,
             on_doc=on_doc,
         )

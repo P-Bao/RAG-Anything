@@ -414,3 +414,76 @@ def test_ingest_mongo_document_ids_dry_run(monkeypatch):
 
     assert summary["total"] == 2
     assert events == [("dry-run", "a" * 24), ("dry-run", "b" * 24)]
+
+
+def test_ingest_mongo_uploads_only_excludes_text_docs(monkeypatch):
+    """uploads_only keeps minio_parse docs and counts the filtered mongo_text."""
+    import raganything.caption_binding as caption_binding
+    import raganything.ingest as ingest
+    import raganything.mongo_registry as mongo_registry
+
+    docs = [
+        {"_id": "a" * 24, "content": "Tin", "original_file_name": ""},
+        {"_id": "b" * 24, "file_path": "x/b.pdf", "original_file_name": "b.pdf"},
+        {"_id": "c" * 24, "content": "Seed", "original_file_name": "c.txt"},
+    ]
+
+    class _Repo:
+        def list_active(self):
+            return docs
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mongo_registry, "MongoDocumentRepo", _Repo)
+    monkeypatch.setattr(ingest, "CaptionReuseStore", lambda: None)
+    monkeypatch.setattr(ingest, "ParseArtifactStore", lambda: None)
+    monkeypatch.setattr(ingest, "artifact_text", lambda store, doc_id: None)
+    monkeypatch.setattr(caption_binding, "build_caption_func", lambda: None)
+
+    events = []
+    summary = asyncio.run(
+        ingest.ingest_mongo(
+            None,
+            dry_run=True,
+            uploads_only=True,
+            on_doc=lambda event, doc_id, info: events.append((event, doc_id, info)),
+        )
+    )
+
+    assert summary["total"] == 1
+    assert summary["excluded_text"] == 2
+    assert [(e, d) for e, d, _ in events] == [("dry-run", "b" * 24)]
+    assert events[0][2]["source"] == "minio_parse"
+
+
+def test_ingest_mongo_doc_dry_run_cached_artifact_skips_without_rag(monkeypatch):
+    """Cached artifact + dry_run must not reach rag.lightrag (rag is None)."""
+    import raganything.ingest as ingest
+
+    monkeypatch.setattr(
+        ingest, "artifact_text", lambda store, doc_id: ("text", {"text": 1}, 0, [])
+    )
+    doc = {"_id": "b" * 24, "file_path": "x/b.pdf", "document_type": "pdf"}
+    events = []
+    outcome = asyncio.run(
+        ingest._ingest_mongo_doc(
+            None,
+            None,
+            None,
+            None,
+            doc,
+            "b" * 24,
+            "minio_parse",
+            dry_run=True,
+            state=None,
+            on_doc=lambda event, doc_id, info: events.append((event, info)),
+        )
+    )
+
+    assert outcome == "skipped"
+    assert events[0][0] == "dry-run"
+    assert events[0][1]["cached"] is True
+    assert events[0][1]["parse"] is False
+    assert events[0][1]["source"] == "minio_parse"
+    assert events[0][1]["document_type"] == "pdf"

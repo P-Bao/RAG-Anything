@@ -99,7 +99,12 @@ def _print_summary(summary: dict) -> None:
     print(
         f"{summary['source']}: total={summary['total']} indexed={summary['indexed']} "
         f"skipped={summary['skipped']} failed={summary['failed']} "
-        f"in {summary['duration_s']:.0f}s {tail}".rstrip()
+        + (
+            f"excluded_text={summary['excluded_text']} "
+            if "excluded_text" in summary
+            else ""
+        )
+        + f"in {summary['duration_s']:.0f}s {tail}".rstrip()
     )
 
 
@@ -186,6 +191,7 @@ async def cmd_mongo(args: argparse.Namespace) -> int:
         document_ids=args.doc,
         limit=args.limit,
         dry_run=args.dry_run,
+        uploads_only=args.uploads_only,
         state=state,
         on_doc=_print_doc,
     )
@@ -254,6 +260,11 @@ def main() -> int:
     )
     p_mongo.add_argument("--doc", action="append", help="document ObjectId (repeatable)")
     p_mongo.add_argument("--limit", type=int, default=0, help="max docs (0 = all active)")
+    p_mongo.add_argument(
+        "--uploads-only",
+        action="store_true",
+        help="index only file uploads (minio_parse); skip crawl/text docs",
+    )
     p_mongo.add_argument("--dry-run", action="store_true")
     p_mongo.set_defaults(func=cmd_mongo)
 

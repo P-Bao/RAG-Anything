@@ -159,6 +159,7 @@ class IndexRequest(BaseModel):
     file_paths: dict[str, str] | None = None
     limit: int = Field(default=0, ge=0)
     dry_run: bool = False
+    uploads_only: bool = False
 
 
 # OpenAPI/Swagger auto-fills optional string fields with "string"; clients that
@@ -369,6 +370,7 @@ def create_app(
                     file_paths=req.file_paths,
                     limit=req.limit,
                     dry_run=req.dry_run,
+                    uploads_only=req.uploads_only,
                 )
                 job_id = await enq if inspect.isawaitable(enq) else enq
             except Exception as exc:
@@ -389,6 +391,7 @@ def create_app(
                 file_paths=req.file_paths,
                 limit=req.limit,
                 dry_run=req.dry_run,
+                uploads_only=req.uploads_only,
                 state=app.state.doc_state,
                 on_doc=on_doc,
             )
