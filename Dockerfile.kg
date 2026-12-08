@@ -10,11 +10,21 @@ ENV PYTHONIOENCODING=utf-8 \
     MINERU_MODEL_SOURCE=huggingface \
     HF_HOME=/models/huggingface
 
-COPY pyproject.toml setup.py requirements.txt MANIFEST.in README.md LICENSE ./
+COPY pyproject.toml setup.py requirements.txt constraints.kg.txt MANIFEST.in README.md LICENSE ./
 COPY raganything ./raganything
 COPY scripts ./scripts
 
-RUN pip install --no-cache-dir ".[service]"
+# constraints.kg.txt pins every dependency to uv.lock so pip never backtracks
+# into incompatible releases (e.g. mineru 4.x dropped the `-p` CLI option).
+RUN pip install --no-cache-dir -c constraints.kg.txt ".[service]"
+
+# System libs for opencv-python (pulled in by mineru 3.x); python:3.12-slim lacks
+# them, so `mineru --version` failed with "libxcb.so.1: cannot open shared object".
+# Kept after pip install so dependency layers stay cached.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       libxcb1 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 \
+    && rm -rf /var/lib/apt/lists/*
 
 EXPOSE 8009
 
