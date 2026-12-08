@@ -81,3 +81,6 @@ memory-bank/
 .claude/
 .cursor/
 CLAUDE.md
+
+# local embedding cache (scripts / live tests)
+embed_cache.db
